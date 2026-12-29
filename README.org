@@ -1,0 +1,120 @@
+* elpaca-nix
+
+[[https://github.com/necaris/elpaca-nix/actions/workflows/ci.yml][https://github.com/necaris/elpaca-nix/actions/workflows/ci.yml/badge.svg]]
+
+Nix =emacsWithPackages= detection, =:skip-if-nix= =use-package= handling, multi-host lockfile merging, and lockfile verification for [[https://github.com/progfolio/elpaca][Elpaca]].
+
+** Why
+
+When an Emacs configuration runs on both Nix hosts (with binary or native-compiled packages supplied by =emacsWithPackages=) and non-Nix hosts using Elpaca:
+
+- Elpaca shouldn't rebuild packages Nix already put on =load-path=, nor reinstall them as transitive dependencies.
+- =use-package= declarations shouldn't need per-host conditionals.
+- Updating =elpaca.lock= on one host shouldn't wipe out entries that were skipped on that host.
+- CI and =make lock-check= should catch missing lock entries, recipe drift, non-SHA =:ref= values, and mismatched GNU ELPA =:core= mirror commits.
+
+=elpaca-nix= handles all four for Emacs 30.1+ configurations using Elpaca and Nix.
+
+** Requirements
+
+- Emacs 30.1 or later
+- [[https://github.com/progfolio/elpaca][Elpaca]]
+
+** Installation
+
+Because =elpaca-nix-setup= runs right after =elpaca-wait= — before regular =use-package= declarations are queued — install it either via Nix (=emacsWithPackages=), as a local file on =load-path=, or as an early Elpaca order:
+
+#+begin_src emacs-lisp
+;; Option 1: early Elpaca order before your main declarations
+(elpaca (elpaca-nix :host github :repo "necaris/elpaca-nix"))
+(elpaca-wait)
+
+(require 'elpaca-nix)
+(elpaca-nix-setup)
+#+end_src
+
+Or via the Nix flake (built with =melpaBuild=):
+
+#+begin_src nix
+{
+  inputs.elpaca-nix.url = "github:necaris/elpaca-nix";
+
+  # Either pass the package directly into emacsWithPackages:
+  #   inputs.elpaca-nix.packages.${pkgs.system}.default
+  # Or apply inputs.elpaca-nix.overlays.default so any Emacs variant's
+  # emacsPackagesFor exposes `epkgs.elpaca-nix`:
+  #   (pkgs.emacsPackagesFor pkgs.emacs-pgtk).emacsWithPackages (epkgs: [
+  #     epkgs.elpaca-nix
+  #   ])
+}
+#+end_src
+
+Then in =init.el=:
+
+#+begin_src emacs-lisp
+(elpaca-wait)
+(require 'elpaca-nix)
+(elpaca-nix-setup)
+#+end_src
+
+** Usage
+
+*** Automatic Nix package skipping
+
+Once =elpaca-nix-setup= has run:
+
+1. Every package under a =site-lisp/elpa/= tree on =load-path= (excluding =elpaca-nix-ignored-packages=) is recorded in =elpaca-nix-packages=, pushed to =elpaca-ignored-dependencies=, and has its =*-autoloads.el= loaded.
+2. =:skip-if-nix= is registered in =use-package-keywords= immediately before =:ensure= and defaults to =t= (controlled by =elpaca-nix-skip-by-default=).
+
+#+begin_src emacs-lisp
+;; Uses Nix's magit when provided by emacsWithPackages; Elpaca otherwise.
+(use-package magit
+  :bind ("C-x g" . magit-status))
+
+;; Opt out for a single package to always install via Elpaca.
+(use-package org
+  :skip-if-nix nil)
+#+end_src
+
+*** Multi-host lockfile merging
+
+=elpaca-nix-setup= advises =elpaca-write-lock-file= (=:around=, removed by =unload-feature=) so entries already in =elpaca.lock= that were not queued on the current host are preserved and sorted alphabetically rather than dropped.
+
+*** Lockfile verification
+
+Run interactively with =M-x elpaca-nix-check-lock=, or in batch mode from a =Makefile= / CI job:
+
+#+begin_src makefile
+lock-check:
+	emacs --batch -L /path/to/elpaca-nix -L /path/to/elpaca -l elpaca-nix \
+	  -f elpaca-nix-check-lock-batch -- init.el elpaca.lock
+#+end_src
+
+=elpaca-nix-check-lock= walks =init.el= and any =(require 'MOD)= files found under =elpaca-nix-module-directories=, verifying:
+
+- Every non-Nix-skipped =use-package= and =elpaca= declaration has an entry in =elpaca.lock=.
+- Config recipe keys (=:host=, =:repo=, =:branch=, =:tag=) match the lockfile (including for Nix-skipped packages that still have lock entries).
+- Every lockfile =:ref= is a full 40-character hexadecimal commit SHA.
+- All entries pointing at =elpaca-nix-emacs-mirror-repo= share one =:ref=.
+- Undeclared Nix-provided lockfile entries are reported in =:stale=.
+
+** Customization
+
+| Variable                        | Default                                    | Purpose                                                                           |
+|---------------------------------+--------------------------------------------+-----------------------------------------------------------------------------------|
+| =elpaca-nix-ignored-packages=   | ='(compat)=                                | Package symbols ignored when scanning =site-lisp/elpa/=                           |
+| =elpaca-nix-skip-by-default=    | =t=                                        | Whether =:skip-if-nix= defaults to =t= on =use-package= forms                     |
+| =elpaca-nix-module-directories= | ='("lisp")=                                | Subdirectories relative to =init.el= searched for required local modules          |
+| =elpaca-nix-emacs-mirror-repo=  | ="https://github.com/emacs-mirror/emacs"=  | Mirror URL whose lockfile entries must share a single =:ref= (=nil= disables)     |
+
+** Development
+
+#+begin_src shell
+nix flake check   # melpaBuild + byte-compile, checkdoc, package-lint, relint, ERT
+nix develop       # shell with Emacs, elpaca, package-lint, relint, undercover, gnumake
+make all          # inside nix develop: compile, checkdoc, lint, relint, test
+#+end_src
+
+** License
+
+GPL-3.0-or-later. See [[file:LICENSE][LICENSE]].

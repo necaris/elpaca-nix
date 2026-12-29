@@ -1,0 +1,69 @@
+---
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  nix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v31
+      - name: Run Nix flake checks (melpaBuild, compile, checkdoc, package-lint, relint, ERT)
+        run: nix flake check
+
+  check:
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        emacs_version: ['30.2', '31.1']
+        experimental: [false]
+        include:
+          - emacs_version: snapshot
+            experimental: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: purcell/setup-emacs@34c6ded44899fd1bf74d2889558befd1750e61a7
+        with:
+          version: ${{ matrix.emacs_version }}
+      - name: Clone Elpaca
+        run: git clone --depth=1 https://github.com/progfolio/elpaca.git .elpaca
+      - name: Byte-compile
+        run: make compile ELPACA_DIR=.elpaca
+      - name: Checkdoc
+        run: make checkdoc ELPACA_DIR=.elpaca
+      - name: Test
+        run: make test ELPACA_DIR=.elpaca
+      - name: Coverage
+        if: ${{ !matrix.experimental }}
+        run: |
+          emacs -Q --batch -L . -L test -L .elpaca \
+            --eval "(progn (require 'package) (setq package-user-dir (expand-file-name \".elpa\")) (add-to-list 'package-archives '(\"melpa\" . \"https://melpa.org/packages/\") t) (package-initialize) (unless (package-installed-p 'undercover) (package-refresh-contents) (package-install 'undercover)))" \
+            -l undercover \
+            --eval '(progn (setq undercover-force-coverage t) (undercover "elpaca-nix.el" (:report-file "coverage.lcov") (:report-format (quote lcov)) (:merge-report nil) (:send-report nil)))' \
+            -l test/elpaca-nix-test.el \
+            --eval '(let ((r (ert-run-tests-batch))) (princ (format "\n%s\n" (undercover-text--create-report))) (kill-emacs (if (zerop (ert-stats-completed-unexpected r)) 0 1)))' | tee coverage.txt
+          {
+            echo "### Coverage (Emacs ${{ matrix.emacs_version }})"
+            echo '```'
+            tail -n 20 coverage.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload coverage artifact
+        if: ${{ matrix.emacs_version == '30.2' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-lcov
+          path: coverage.lcov
